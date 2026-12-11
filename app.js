@@ -1,5 +1,6 @@
-import {start,signOut,isAdmin,canWrite,allowedSections,refreshSections,currentUserId,currentUserEmail,loadAssignees,loadAssigneeEmails,loadSocialReviewers,loadRecords,loadMeetingInsightStatus,saveRecord,upload,uploadSocialMedia,fileUrl,accountPanel,bindAccount} from './account.js?v=gym-smichov-access-1';
+import {start,signOut,isAdmin,canWrite,allowedSections,refreshSections,currentUserId,currentUserEmail,loadAssignees,loadAssigneeEmails,loadSocialReviewers,loadRecords,loadMeetingInsightStatus,loadSocialAltRecord,saveRecord,upload,uploadSocialMedia,fileUrl,accountPanel,bindAccount} from './account.js?v=some-editor-alt-1';
 import {needs,topics} from './data.js';
+import {altAvailability,altImageFile,suggestAltBatch} from './social-alt.js?v=1';
 
 const sections = {
   prace:['✓','Moje práce','Úkoly, termíny a schválení, která čekají na vás.'],
@@ -570,13 +571,16 @@ function socialAttachments(r,editable){
   const files=socialMedia(r);
   return '<section class="form-section drive-section"><h3>Fotky a video</h3><div class="social-media">'+files.map(file=>{
     const video=file.path.endsWith('.mp4');
+    const alt=typeof file.alt==='string'?file.alt:'';
     return '<figure data-social-file="'+esc(file.path)+'">'+(video?
       '<video controls preload="none" hidden></video>'+action('Načíst video','data-load-social-video'):
-      '<img data-hub-image="'+esc(file.path)+'" alt="'+esc(file.name)+'">')+
-      '<figcaption>'+esc(file.name)+'</figcaption><div class="actions"><a class="btn" href="#some" data-hub-file="'+esc(file.path)+'" download="'+esc(file.name)+'">Stáhnout</a>'+
-      (editable?action('Odebrat','data-remove-social-media aria-label="Odebrat '+esc(file.name)+'"'):'')+'</div></figure>';
+      '<img data-hub-image="'+esc(file.path)+'" alt="'+esc(alt)+'">')+
+      '<figcaption>'+esc(file.name)+'</figcaption>'+(video?'':'<label class="field social-alt-field">ALT text (popis fotky)<input name="socialExistingAlt" value="'+esc(alt)+'" maxlength="180" placeholder="Co je na této fotce vidět?"></label>')+'<div class="actions"><a class="btn" href="#some" data-hub-file="'+esc(file.path)+'" download="'+esc(file.name)+'">Stáhnout</a>'+
+      (!video?action('Zkopírovat ALT','data-copy-social-alt'):'')+
+       (editable?action('Odebrat','data-remove-social-media aria-label="Odebrat '+esc(file.name)+'"'):'')+'</div></figure>';
   }).join('')+'</div>'+(editable?'<label class="field">Přidat fotky nebo video<input name="socialFiles" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.mp4"></label>'+
-    '<small>JPG, PNG, WebP nebo MP4, do 20 MB na soubor. Větší soubory přidejte odkazem z Google Disku.</small>':'')+'</section>';
+    '<small>JPG, PNG, WebP nebo MP4, do 20 MB na soubor. Větší soubory přidejte odkazem z Google Disku. ALT k fotkám se po uložení navrhuje místně na podporovaných zařízeních.</small>'+ 
+    '<small data-social-alt-status role="status" hidden></small>'+action('Připravit návrhy ALT','data-social-alt-setup hidden'):'')+'</section>';
 }
 const socialFormatLabel=r=>socialFormats[r.channel]?.[r.postFormat]||'Bez formátu';
 function socialFormatOptions(channel,selected){
@@ -1119,8 +1123,8 @@ async function load(){
   render();
 }
 
-function input(r,key,label,{type='text',values,wide=false,required=false}={}){
-  const attrs='name="'+key+'"'+(required?' required':'');
+function input(r,key,label,{type='text',values,wide=false,required=false,fitContent=false}={}){
+  const attrs='name="'+key+'"'+(required?' required':'')+(fitContent?' data-post-text-fit':'');
   let control;
   if(type==='textarea') control='<textarea '+attrs+'>'+esc(r[key])+'</textarea>';
   else if(values) control='<select '+attrs+'>'+options(values,r[key],required?null:'Vyberte')+'</select>';
@@ -1154,6 +1158,127 @@ function descendantOf(page,ancestor){
     page=records.get(page.parent);
   }
   return false;
+}
+const pendingSocialAlt=file=>file.altPending===true&&!file.alt&&/\.(jpg|png|webp)$/.test(file.path);
+const socialAltRuns=new Map();
+const socialAltReady=new Map();
+const socialAltWrites=new Set();
+const editingSocial=id=>dialog.open&&dialog.querySelector('form')?.dataset.socialPostId===id;
+function socialAltStatus(id,message,setup=false){
+  if(!editingSocial(id))return;
+  const form=dialog.querySelector('form');
+  const status=form.querySelector('[data-social-alt-status]');
+  if(status){status.hidden=false;status.textContent=message;}
+  const button=form.querySelector('[data-social-alt-setup]');
+  if(button)button.hidden=!setup;
+}
+async function storeSocialAlt(id){
+  const values=socialAltReady.get(id);
+  if(!values?.size||editingSocial(id)||socialAltWrites.has(id)||!canWrite)return;
+  socialAltWrites.add(id);
+  try{
+    for(let i=0;i<3;i++){
+      const saved=await loadSocialAltRecord(id);
+      if(!saved||editingSocial(id)||!canWrite)return;
+      const record=saved.record;
+      const media=record.media.map(file=>{
+        const alt=values.get(file.path);
+        if(!alt||!pendingSocialAlt(file))return file;
+        const {altPending,...metadata}=file;
+        return {...metadata,alt};
+      });
+      if(media.every((file,i)=>file===record.media[i])){socialAltReady.delete(id);return;}
+      const update={...record,media};
+      const response=await saveRecord(id,saved.version,update,false,true);
+      if(response.status===409)continue;
+      if(!response.ok)return;
+      const result=await response.json();
+      if((versions.get(id)??0)<=result.version){
+        records.set(id,update);
+        versions.set(id,result.version);
+      }
+      socialAltReady.delete(id);
+      return;
+    }
+  }catch{}finally{socialAltWrites.delete(id);}
+}
+async function runSocialAlt(id,setup=false){
+  if(!canWrite||socialAltRuns.has(id))return;
+  if(socialAltReady.has(id)){
+    if(editingSocial(id))socialAltStatus(id,'Návrh ALT je hotový a uloží se po zavření karty.');
+    else void storeSocialAlt(id);
+    return;
+  }
+  const images=socialMedia(records.get(id)??{}).filter(pendingSocialAlt);
+  if(!images.length)return;
+  const controller=new AbortController();
+  const {signal}=controller;
+  socialAltRuns.set(id,controller);
+  let timeout;
+  try{
+    const availability=await altAvailability();
+    if(availability==='unavailable'){
+      socialAltStatus(id,'Automatické ALT na tomto zařízení není k dispozici. Popis můžete doplnit ručně.');
+      return;
+    }
+    if(availability==='setup'&&!setup){
+      socialAltStatus(id,'Pro automatické ALT je potřeba jednorázově připravit modely v prohlížeči.',true);
+      return;
+    }
+    socialAltStatus(id,setup?'Prohlížeč připravuje místní modely pro návrhy ALT…':'Návrhy ALT se doplňují na pozadí. Kartu můžete zavřít.');
+    timeout=setTimeout(()=>controller.abort(),setup?600000:90000);
+    const jobs=images.map(entry=>({path:entry.path,getFile:async()=>{
+      signal.throwIfAborted();
+      const blob=await (await fetch(await fileUrl(entry.path),{signal})).blob();
+      return new File([blob],entry.path.split('/').pop(),{type:blob.type});
+    }}));
+    const values=new Map();
+    await suggestAltBatch(jobs,{signal,onResult:(job,text)=>values.set(job.path,text)});
+    if(values.size){
+      socialAltReady.set(id,values);
+      if(editingSocial(id))socialAltStatus(id,'Návrhy ALT se uloží po zavření karty.');
+      else await storeSocialAlt(id);
+    }else socialAltStatus(id,'Návrh ALT se nevytvořil. Popis můžete doplnit ručně.',true);
+  }catch{
+    socialAltStatus(id,'Návrh ALT se nepodařilo dokončit. Můžete jej zadat ručně nebo zkusit znovu.',true);
+  }finally{clearTimeout(timeout);socialAltRuns.delete(id);}
+}
+dialog.addEventListener('close',()=>{
+  for(const id of socialAltReady.keys())void storeSocialAlt(id);
+});
+let stopPostTextFit=()=>{};
+dialog.addEventListener('close',()=>{if(!dialog.open)stopPostTextFit();});
+function openRecordDialog(form){
+  dialog.showModal();
+  const field=form.querySelector('textarea[data-post-text-fit]');
+  if(!field||CSS.supports('field-sizing','content'))return;
+  const section=field.closest('details');
+  const body=field.closest('.dialog-body');
+  let width=0;
+  const fit=()=>{
+    const nextWidth=field.clientWidth;
+    if(!nextWidth)return;
+    width=nextWidth;
+    const top=body.scrollTop;
+    const border=field.offsetHeight-field.clientHeight;
+    field.style.height='0px';
+    field.style.height=(field.scrollHeight+border)+'px';
+    body.scrollTop=top;
+  };
+  const onWidth=()=>{if(field.clientWidth!==width)fit();};
+  const observer=typeof ResizeObserver==='function'?new ResizeObserver(onWidth):null;
+  field.addEventListener('input',fit);
+  section?.addEventListener('toggle',fit);
+  if(observer)observer.observe(field);
+  else window.addEventListener('resize',onWidth);
+  stopPostTextFit=()=>{
+    observer?.disconnect();
+    if(!observer)window.removeEventListener('resize',onWidth);
+    field.removeEventListener('input',fit);
+    section?.removeEventListener('toggle',fit);
+    stopPostTextFit=()=>{};
+  };
+  fit();
 }
 function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
   if(!canWrite&&!record)return;
@@ -1198,7 +1323,7 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
       (materials?'':input(r,'channel','Kanál',{values:socialPostChannels,required:true})+
         '<label class="field">Formát příspěvku<select name="postFormat">'+socialFormatOptions(r.channel,r.postFormat)+'</select></label>'+
         input(r,'date','Navrhovaný termín publikace',{type:'date'})+input(r,'publishTime','Čas publikace (Praha, volitelný)',{type:'time'}))+
-      area(r,'description',materials?'Popis podkladu':'Text příspěvku')+
+      input(r,'description',materials?'Popis podkladu':'Text příspěvku',{type:'textarea',wide:true,fitContent:socialPost})+
       (record&&!materials?'<div class="wide">'+action('Zkopírovat text','data-copy-social-text')+'</div>':''),true);
     if(socialPost){
       const linked=allTasks().filter(item=>item.socialId===r.id).sort(compareDue);
@@ -1256,11 +1381,13 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
   }
   if(!folder&&!socialPost)fields=driveSection(r,editable)+fields;
   if(meeting)fields+=meetingInsight(r,true);
+  stopPostTextFit();
   dialog.innerHTML='<form id="record-form"><header class="dialog-head"><h2 id="editor-title">'+esc(record?r.title:folder?'Nová složka':doc?'Nový dokument':meeting?'Nový zápis':(note||(socialEntry&&materials))?'Nový podklad':socialEntry?'Nový příspěvek':task?'Nový úkol':'Nová stránka')+'</h2>'+
     action('Zavřít','data-close')+'</header><div class="dialog-body">'+fields+'</div>'+
     '<footer class="dialog-foot"><div>'+(record&&isAdmin&&!folder?action('Smazat','data-delete','danger'):'')+'</div>'+
     '<div>'+action('Zrušit','data-close')+(meeting||socialPost?'<button class="btn" type="submit" data-save-and-add>Uložit a přidat úkol</button>':'')+'<button type="submit" class="btn primary">Uložit</button></div></footer></form>';
   const form=dialog.querySelector('form');
+  if(socialPost)form.dataset.socialPostId=r.id;
   const workflowEntries=()=>[...new FormData(form)].filter(([key])=>key!=='decisionNote');
   const initialEntries=workflowEntries();
   const isChanged=()=>{
@@ -1281,7 +1408,7 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
     form.querySelector('footer').remove();
     for(const element of form.querySelectorAll('.dialog-body input,.dialog-body select,.dialog-body textarea,.dialog-body button')){
       if(element.matches('button')){
-        if(!element.matches('[data-edit],[data-load-social-video],[data-new-social-task],[data-copy-social-text]'))element.remove();
+        if(!element.matches('[data-edit],[data-load-social-video],[data-new-social-task],[data-copy-social-text],[data-copy-social-alt]'))element.remove();
         continue;
       }
       if(element.matches('input[type=file]'))element.closest('label').remove();
@@ -1289,7 +1416,7 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
       else element.disabled=true;
     }
     form.addEventListener('submit',event=>event.preventDefault());
-    dialog.showModal();
+    openRecordDialog(form);
     previews();
     return;
   }
@@ -1328,6 +1455,7 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
       button.closest('.drive-link-row').remove();
       form.querySelector('[data-add-drive-link]').focus();
     }
+    if(button?.hasAttribute('data-social-alt-setup'))void runSocialAlt(r.id,true);
     if(button?.hasAttribute('data-remove-social-media'))button.closest('[data-social-file]').remove();
     if(button?.dataset.socialAction){
       form.dataset.socialAction=button.dataset.socialAction;
@@ -1347,7 +1475,7 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     const fd=new FormData(form);
-    const blockFields=new Set([...contentKeys,'docFile','imageFile','uploadedImage','driveTitle','driveUrl','socialFiles','socialReviewer','decisionNote']);
+    const blockFields=new Set([...contentKeys,'docFile','imageFile','uploadedImage','driveTitle','driveUrl','socialFiles','socialExistingAlt','socialReviewer','decisionNote']);
     const pageFields=[...fd].filter(([key])=>!['links','ownerChoice','customOwner'].includes(key)&&!blockFields.has(key));
     const update={...r,...Object.fromEntries(pageFields.map(([key,value])=>[key,value.trim()]))};
     if(folder){
@@ -1478,8 +1606,9 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
     const tombstone={kind:r.kind,category:r.category,meetingId:r.meetingId,channel:r.channel,socialId:r.socialId};
     if(confirm('Smazat položku „'+r.title+'“?')&&await persist(r.id,revision,tombstone,true)&&socialPost)await load();
   });
-  dialog.showModal();
+  openRecordDialog(form);
   previews();
+  if(socialPost&&record)void runSocialAlt(r.id);
 }
 let refreshingMeetingInsights=false;
 async function refreshMeetingInsights(){
@@ -1512,15 +1641,22 @@ async function saveSocialPost(form,fd,record,update,revision,isChanged,addTask){
   const controls=[...form.elements].filter(element=>!element.disabled);
   controls.forEach(element=>element.disabled=true);
   try{
-    const kept=new Set([...form.querySelectorAll('[data-social-file]')].map(element=>element.dataset.socialFile));
+    const kept=new Map([...form.querySelectorAll('[data-social-file]')].map(element=>[element.dataset.socialFile,
+      element.querySelector('[name=socialExistingAlt]')?.value.trim()]));
     const files=fd.getAll('socialFiles').filter(file=>file.name);
     if(files.some(file=>file.size>20*1024*1024))throw Error('Soubor může mít nejvýše 20 MB. Větší soubor přidejte odkazem z Google Disku.');
     form.mediaUploads??=new Map();
-    const media=socialMedia(record).filter(file=>kept.has(file.path));
-    for(const file of files){
-      const key=JSON.stringify([file.name,file.size,file.lastModified]);
+    const media=socialMedia(record).filter(file=>kept.has(file.path)).map(file=>{
+      const alt=kept.get(file.path);
+      if(alt===undefined||alt===(file.alt??''))return file;
+      const {altPending,...metadata}=file;
+      return {...metadata,alt};
+    });
+    for(const [index,file] of files.entries()){
+      const key=JSON.stringify([index,file.name,file.size,file.lastModified]);
       if(!form.mediaUploads.has(key))form.mediaUploads.set(key,await uploadSocialMedia(file));
-      media.push(form.mediaUploads.get(key));
+      const uploaded=form.mediaUploads.get(key);
+      media.push(/\.(jpg|png|webp)$/.test(uploaded.path)?{...uploaded,altPending:true}:uploaded);
     }
     if(media.length||record.media)update.media=media;
 
@@ -1535,6 +1671,7 @@ async function saveSocialPost(form,fd,record,update,revision,isChanged,addTask){
     }
 
     if(!await persist(record.id,revision,update,false))return;
+    if(media.some(pendingSocialAlt))void runSocialAlt(record.id);
     if(action||previous==='approved')await load();
     if(view==='some'&&socialChannel==='kalendar'){
       if(update.date&&(isNew||update.date!==record.date)){
@@ -1631,6 +1768,14 @@ document.addEventListener('click',async event=>{
       await navigator.clipboard.writeText(copyButton.form.elements.description.value);
       flash('Text příspěvku je zkopírovaný.');
     }catch{flash('Text se nepodařilo zkopírovat.');}
+    return;
+  }
+  const altButton=event.target.closest('[data-copy-social-alt]');
+  if(altButton){
+    const value=altButton.closest('figure')?.querySelector('[name=socialExistingAlt]')?.value.trim();
+    if(!value){flash('U této fotky zatím není ALT text.');return;}
+    try{await navigator.clipboard.writeText(value);flash('ALT text je zkopírovaný.');}
+    catch{flash('ALT text se nepodařilo zkopírovat.');}
     return;
   }
   const videoButton=event.target.closest('[data-load-social-video]');

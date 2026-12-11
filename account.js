@@ -162,6 +162,12 @@ export async function loadMeetingInsightStatus(){
   if(!response.ok)throw Error('Přehled Insight se nepodařilo načíst.');
   return response.json();
 }
+export async function loadSocialAltRecord(id){
+  const response=await api('/rest/v1/fcg_records?hub_section=eq.some&deleted=eq.false&id=eq.'+encodeURIComponent(id)+'&select=version,record');
+  if(!response.ok)throw Error('Příspěvek se nepodařilo načíst.');
+  const [row]=await response.json();
+  return row?.record?.kind==='social'&&['instagram','linkedin'].includes(row.record.channel)&&Array.isArray(row.record.media)?row:null;
+}
 export async function saveRecord(id,version,record,deleted,exists){
   const edit=exists;
   const path='/rest/v1/fcg_records'+(edit?'?id=eq.'+encodeURIComponent(id)+'&version=eq.'+version:'');

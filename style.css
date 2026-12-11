@@ -422,3 +422,6 @@ button.dashboard-summary:has(.dashboard-summary-arrow){padding-right:34px}
 }
 .road-list-labels{margin-bottom:4px;background:#e8f0fd;border-color:#b9cbe5;color:#27456e;font-weight:700;font-size:.75rem}
 @media(max-width:760px){.road-list-labels{display:none}}
+
+.field textarea[data-post-text-fit]{field-sizing:content;overflow:hidden;resize:none}
+.social-media .social-alt-field{width:100%}
