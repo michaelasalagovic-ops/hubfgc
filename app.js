@@ -650,6 +650,7 @@ function social(){
     '<a class="btn'+(id===socialChannel?' primary':'')+'" href="'+socialHref(id)+'"'+(id===socialChannel?' aria-current="page"':'')+'>'+label+'</a>').join('')+'</nav>';
   const cards=items.map(r=>'<article class="card"><div><h2><button class="item-title" '+editAttr(r.id)+'>'+esc(r.title)+'</button></h2>'+
     (materials?'':'<div class="badges">'+badge(socialFormatLabel(r))+socialReviewBadge(r)+(r.date?'<time datetime="'+esc(r.date)+'">Publikace '+dateText(r.date)+(r.publishTime?' · '+esc(r.publishTime):'')+'</time>':'')+'</div>'+
+      (r.channel==='linkedin'&&r.socialAuthor?'<p class="fine">Autor: '+esc(r.socialAuthor)+'</p>':'')+
       (r.review?.state==='pending'?'<p class="fine">Čeká na '+esc(socialMember(r.review.reviewerId))+'</p>':'')+
       (socialMedia(r).length?'<p class="fine">Přílohy ('+socialMedia(r).length+')</p>':''))+
     (r.description?'<p class="social-copy">'+esc(r.description)+'</p>':'')+'</div>'+driveAnchors(driveLinks(r))+'</article>');
@@ -1327,6 +1328,8 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
       (record&&!materials?'<div class="wide">'+action('Zkopírovat text','data-copy-social-text')+'</div>':''),true);
     if(socialPost){
       const linked=allTasks().filter(item=>item.socialId===r.id).sort(compareDue);
+      fields+='<section class="form-section" data-social-internal'+(r.channel==='linkedin'?'':' hidden')+'><h3>Interní podklady</h3>'+
+        input(r,'socialAuthor','Autor',{wide:true})+input(r,'socialPhotoBrief','Fotobrief',{type:'textarea',wide:true})+'</section>';
       fields+=socialAttachments(r,editable)+driveSection(r,editable)+socialReviewDetails(r,editable)+
         (record?'<section class="form-section linked-work"><h3>Navázané úkoly</h3>'+taskList(linked)+
           (canWrite?action('+ Přidat úkol','data-new-social-task="'+esc(r.id)+'"'):'')+'</section>':'');
@@ -1389,6 +1392,7 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
   const form=dialog.querySelector('form');
   if(socialPost)form.dataset.socialPostId=r.id;
   const workflowEntries=()=>[...new FormData(form)].filter(([key])=>key!=='decisionNote');
+  if(socialPost&&r.channel!=='linkedin')form.elements.socialAuthor.disabled=form.elements.socialPhotoBrief.disabled=true;
   const initialEntries=workflowEntries();
   const isChanged=()=>{
     const currentEntries=workflowEntries();
@@ -1424,7 +1428,12 @@ function editor(record,defaultType,meetingId,pageId,socialId,socialDate=''){
   const blockList=form.querySelector('[data-content-blocks]');
   if(socialPost){
     const {channel,postFormat}=form.elements;
-    channel.onchange=()=>{postFormat.innerHTML=socialFormatOptions(channel.value,postFormat.value);};
+    channel.onchange=()=>{
+      postFormat.innerHTML=socialFormatOptions(channel.value,postFormat.value);
+      const hidden=channel.value!=='linkedin';
+      form.querySelector('[data-social-internal]').hidden=hidden;
+      form.elements.socialAuthor.disabled=form.elements.socialPhotoBrief.disabled=hidden;
+    };
   }
   if(form.elements.ownerChoice){
     const {ownerChoice,customOwner}=form.elements;
@@ -1632,6 +1641,10 @@ async function saveSocialPost(form,fd,record,update,revision,isChanged,addTask){
   if(!Object.hasOwn(socialFormats[update.channel],update.postFormat))delete update.postFormat;
   if(update.publishTime&&!update.date){showError('K času publikace doplňte datum.');return;}
   if(!update.publishTime)delete update.publishTime;
+  if(update.channel==='linkedin'){
+    if(!update.socialAuthor)delete update.socialAuthor;
+    if(!update.socialPhotoBrief)delete update.socialPhotoBrief;
+  }
   if(decision&&isChanged()){showError('Nejdřív uložte změny draftu. Rozhodnutí platí pro uloženou verzi.');return;}
   if(action==='returned'&&!note){showError('Napište, co je potřeba upravit.');return;}
   if(action==='pending'&&(!socialReviewers.includes(reviewer)||!update.date)){
